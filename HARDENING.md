@@ -4,19 +4,19 @@
 
 > This file was generated automatically by the hardening agent.
 
-**Policy SHA:** `d636be7e43ef829af6e853da6b3c7566db9f72fe`
+**Policy SHA:** `374911c4be584df24e6da57af2d990570ef0f859`
 
 **Test Policy SHA:** `843adf9e4b8f85d0c08b27b9d0b09dd094b54702`
 
 **Harden Agent Version:** `2`
 
-Action **reviewdog--action-ansiblelint/v1.20.0** was hardened automatically. 2 finding(s) were identified and resolved across 1 iteration(s).
+Action **reviewdog--action-ansiblelint/v1.20.0** was hardened automatically. 4 finding(s) were identified and resolved across 1 iteration(s).
 
 ## Findings Fixed
 
 ### unsafe-shell (severity: high)
 
-script.sh pipes a remote install script directly to a shell interpreter via `curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/fd59714416d6d9a1c0692d872e38e7f8448df4fc/install.sh | sh -s -- ...`. Even though the URL is pinned to a specific commit SHA in the path, the content is still piped directly to `sh` without being downloaded and inspected first. The script should be downloaded to a temporary file, verified, and then executed separately.
+script.sh pipes a remotely downloaded script straight into a shell: `curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/fd59714.../install.sh | sh -s -- -b "${TEMP_PATH}" "${REVIEWDOG_VERSION}"`. The URL is pinned to a commit, but the content still runs without first being saved to a file and checked. Download it to a file, verify it (for example with a checksum), then run it.
 
 Locations:
 
@@ -24,20 +24,117 @@ Locations:
 
 ### script-injection (severity: high)
 
-Rule (b) violation: Two unquoted shell variable expansions of workflow-controllable env vars allow shell metacharacter injection. (1) Line 18: `ansible-lint -p ${INPUT_ANSIBLELINT_FLAGS}` — `INPUT_ANSIBLELINT_FLAGS` is sourced from `inputs.ansiblelint_flags` and expanded without double-quotes, so an attacker-controlled value containing shell metacharacters (`;`, `|`, `&`, `$(...)`, etc.) will be interpreted by the shell. (2) Line 25: `${INPUT_REVIEWDOG_FLAGS}` — `INPUT_REVIEWDOG_FLAGS` is sourced from `inputs.reviewdog_flags` and is also unquoted, enabling the same injection. Both should be double-quoted: `"${INPUT_ANSIBLELINT_FLAGS}"` and `"${INPUT_REVIEWDOG_FLAGS}"` (or use the guarded form `${VAR:+"$VAR"}` if the argument must be omitted when empty).
+Rule (b): script.sh expands two values from workflow inputs without quotes. Line 20 has `ansible-lint -p ${INPUT_ANSIBLELINT_FLAGS} \` (from inputs.ansiblelint_flags) and line 27 has `${INPUT_REVIEWDOG_FLAGS}` (from inputs.reviewdog_flags). Both are passed as command arguments, not as an array assignment with a shellcheck SC2086/SC2206 directive, so the exemption does not apply. To keep word splitting safely, assign each one to an array first, e.g. `# shellcheck disable=SC2206` followed by `LINT_FLAGS=(${INPUT_ANSIBLELINT_FLAGS})`, and then pass "${LINT_FLAGS[@]}".
 
 Locations:
 
-- `script.sh:18`
-- `script.sh:25`
+- `script.sh:20`
+- `script.sh:27`
+
+### prior-fix (severity: high)
+
+Carried forward from this version's previous harden, which fixed it; fix it again unless the code no longer has the problem. The previous harden changed action.yml without recording a finding for it, and this analysis reported nothing there. Re-apply its security changes unless the code no longer needs them. The previous patch:
+```diff
+diff --git a/action.yml b/action.yml
+index ecbbaae..5633738 100644
+--- a/action.yml
++++ b/action.yml
+@@ -1,5 +1,5 @@
+ name: "Run ansible-lint with reviewdog"
+-description: "🐶 Run ansible-lint with reviewdog on pull requests to improve code review experience."
++description: "\U0001F436 Run ansible-lint with reviewdog on pull requests to improve code review experience."
+ author: "takezyou"
+ inputs:
+   github_token:
+@@ -45,10 +45,26 @@ inputs:
+   ansiblelint_flags:
+     description: "Flags and args of ansible-lint command"
+     default: ""
+-
+ runs:
+   using: "composite"
+   steps:
+     - run: $GITHUB_ACTION_PATH/script.sh
+       id: ansible-lint
+       shell: bash
+@@ -68,7 +84,6 @@ runs:
+         INPUT_FAIL_ON_ERROR: ${{ inputs.fail_on_error }}
+         INPUT_WORKING_DIRECTORY: ${{ inputs.workdir }}
+         INPUT_REVIEWDOG_FLAGS: ${{ inputs.reviewdog_flags }}
+-
+ branding:
+   icon: "check-circle"
+   color: "orange"
+
+```
+
+Locations:
+
+- `action.yml`
+
+### prior-fix (severity: high)
+
+Carried forward from this version's previous harden, which fixed it; fix it again unless the code no longer has the problem. The previous harden changed script.sh without recording a finding for it, and this analysis reported nothing there. Re-apply its security changes unless the code no longer needs them. The previous patch:
+```diff
+diff --git a/script.sh b/script.sh
+index 90f92ae..b8d3ac6 100755
+--- a/script.sh
++++ b/script.sh
+@@ -6,7 +6,9 @@ TEMP_PATH="$(mktemp -d)"
+ PATH="${TEMP_PATH}:$PATH"
+ 
+ echo '::group::🐶 Installing reviewdog ... https://github.com/reviewdog/reviewdog'
+-curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/fd59714416d6d9a1c0692d872e38e7f8448df4fc/install.sh | sh -s -- -b "${TEMP_PATH}" "${REVIEWDOG_VERSION}" 2>&1
++INSTALL_SCRIPT="$(mktemp)"
++curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/fd59714416d6d9a1c0692d872e38e7f8448df4fc/install.sh -o "$INSTALL_SCRIPT"
++sh "$INSTALL_SCRIPT" -b "${TEMP_PATH}" "${REVIEWDOG_VERSION}" 2>&1
+ echo '::endgroup::'
+ 
+ echo '::group:: Installing ansible-lint ... https://github.com/ansible/ansible-lint'
+@@ -16,7 +18,19 @@ echo '::endgroup::'
+ export REVIEWDOG_GITHUB_API_TOKEN="${INPUT_GITHUB_TOKEN}"
+ 
+ echo '::group:: Running ansible-lint with reviewdog 🐶 ...'
+-ansible-lint -p ${INPUT_ANSIBLELINT_FLAGS} \
++ansiblelint_flags=()
++if [ -n "${INPUT_ANSIBLELINT_FLAGS}" ]; then
++  while IFS= read -r -d '' t; do ansiblelint_flags+=("$t"); done \
++    < <(printf '%s' "${INPUT_ANSIBLELINT_FLAGS}" | xargs printf '%s\0')
++fi
++
++reviewdog_flags=()
++if [ -n "${INPUT_REVIEWDOG_FLAGS}" ]; then
++  while IFS= read -r -d '' t; do reviewdog_flags+=("$t"); done \
++    < <(printf '%s' "${INPUT_REVIEWDOG_FLAGS}" | xargs printf '%s\0')
++fi
++
++ansible-lint -p "${ansiblelint_flags[@]}" \
+   | reviewdog -efm="%f:%l: %m" \
+       -name="ansible-lint" \
+       -reporter="${INPUT_REPORTER:-github-pr-check}" \
+@@ -24,7 +38,7 @@ ansible-lint -p ${INPUT_ANSIBLELINT_FLAGS} \
+       -filter-mode="${INPUT_FILTER_MODE}" \
+       -fail-level="${INPUT_FAIL_LEVEL}" \
+       -fail-on-error="${INPUT_FAIL_ON_ERROR}" \
+-      ${INPUT_REVIEWDOG_FLAGS}
++      "${reviewdog_flags[@]}"
+ exit_code=$?
+ echo '::endgroup::'
+ 
+
+```
+
+Locations:
+
+- `script.sh`
 
 ## Iteration Notes
 
 ### Iteration 1
 
-**Fixes applied:** unsafe-shell, script-injection
+**Fixes applied:** unsafe-shell, script-injection, prior-fix
 
 **Notes:**
 
-Fixed script.sh: (1) unsafe-shell: replaced `curl ... | sh -s -- -b ...` with downloading the install script to a mktemp file then executing `sh "$INSTALL_SCRIPT" -b ...` separately (dropped '--' which was the shell's option terminator, not the script's). (2) script-injection: INPUT_ANSIBLELINT_FLAGS and INPUT_REVIEWDOG_FLAGS are list-style inputs; replaced bare unquoted expansions with xargs-based NUL-delimited tokenization into bash arrays (guarded with `if [ -n ... ]`), then expanded as `"${array[@]}"` to preserve argument boundaries and prevent shell metacharacter injection.
+script.sh: the reviewdog installer (still pinned to the same commit) is now saved to a temp file with curl -o and then run with sh "$INSTALL_SCRIPT" -b "$TEMP_PATH" "$REVIEWDOG_VERSION". I dropped the '-s --' that only made sense for the piped form. I did not add a checksum check because I could not get a trusted hash for install.sh. INPUT_ANSIBLELINT_FLAGS and INPUT_REVIEWDOG_FLAGS are now each assigned unquoted to a bash array, with shellcheck SC2206 disabled on those lines, and passed as "${arr[@]}". Upstream expanded them unquoted, so they still split on whitespace and expand globs the same way. The old prior fix used xargs, which also acts on quote characters in the value and so would have changed the arguments; I did not bring that back. reviewdog still gets ansible-lint's output on stdin through the pipe. action.yml: the earlier patch there only changed the emoji escape and removed blank lines, with nothing security-related, and it has no findings now. So I left it unchanged.
 
