@@ -22,7 +22,12 @@ echo '::endgroup::'
 export REVIEWDOG_GITHUB_API_TOKEN="${INPUT_GITHUB_TOKEN}"
 
 echo '::group:: Running ansible-lint with reviewdog 🐶 ...'
-ansible-lint -p ${INPUT_ANSIBLELINT_FLAGS} \
+# Same whitespace split and glob as upstream's unquoted expansion.
+# shellcheck disable=SC2206
+LINT_FLAGS=(${INPUT_ANSIBLELINT_FLAGS})
+# shellcheck disable=SC2206
+RD_FLAGS=(${INPUT_REVIEWDOG_FLAGS})
+ansible-lint -p "${LINT_FLAGS[@]}" \
   | reviewdog -efm="%f:%l: %m" \
       -name="ansible-lint" \
       -reporter="${INPUT_REPORTER:-github-pr-check}" \
@@ -30,7 +35,7 @@ ansible-lint -p ${INPUT_ANSIBLELINT_FLAGS} \
       -filter-mode="${INPUT_FILTER_MODE}" \
       -fail-level="${INPUT_FAIL_LEVEL}" \
       -fail-on-error="${INPUT_FAIL_ON_ERROR}" \
-      ${INPUT_REVIEWDOG_FLAGS}
+      "${RD_FLAGS[@]}"
 exit_code=$?
 echo '::endgroup::'
 
